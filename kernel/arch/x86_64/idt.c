@@ -27,6 +27,39 @@ struct idt_ptr {
 static struct idt_entry idt[IDT_ENTRIES];
 static struct idt_ptr idtr;
 
+/* Legacy 8259 PIC pair: command and data ports, and the vectors its IRQs are moved to. */
+#define PIC1_COMMAND 0x20
+#define PIC1_DATA 0x21
+#define PIC2_COMMAND 0xA0
+#define PIC2_DATA 0xA1
+#define PIC1_VECTOR_BASE 32
+#define PIC2_VECTOR_BASE 40
+#define PIC_MASK_ALL 0xFF
+
+static inline void pic_outb(uint16_t port, uint8_t val)
+{
+    __asm__ volatile("outb %0, %1" : : "a"(val), "Nd"(port));
+}
+
+/*
+ * The firmware leaves IRQ0-7 on vectors 8-15, which in long mode are CPU exceptions: a timer
+ * tick after sti arrived as a double fault. Move the IRQs to 32-47 and mask every line until
+ * a driver exists that unmasks its own.
+ */
+static void pic_remap_and_mask(void)
+{
+    pic_outb(PIC1_COMMAND, 0x11); /* ICW1: initialise, ICW4 follows */
+    pic_outb(PIC2_COMMAND, 0x11);
+    pic_outb(PIC1_DATA, PIC1_VECTOR_BASE); /* ICW2: vector offsets */
+    pic_outb(PIC2_DATA, PIC2_VECTOR_BASE);
+    pic_outb(PIC1_DATA, 0x04); /* ICW3: secondary PIC on IRQ2 */
+    pic_outb(PIC2_DATA, 0x02);
+    pic_outb(PIC1_DATA, 0x01); /* ICW4: 8086 mode */
+    pic_outb(PIC2_DATA, 0x01);
+    pic_outb(PIC1_DATA, PIC_MASK_ALL);
+    pic_outb(PIC2_DATA, PIC_MASK_ALL);
+}
+
 /* Exception handlers (implemented in assembly stub) */
 extern void isr0(void);
 extern void isr1(void);
@@ -87,6 +120,9 @@ void idt_init(void)
     idtr.limit = sizeof(idt) - 1;
     idtr.base = (uint64_t) &idt;
     __asm__ volatile("lidt %0" : : "m"(idtr));
+
+    /* Must happen before anyone executes sti */
+    pic_remap_and_mask();
 
     kprintf("[IDT] Exception handlers installed\n");
 }
